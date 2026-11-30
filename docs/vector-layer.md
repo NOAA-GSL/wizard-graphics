@@ -42,7 +42,7 @@ In addition to inherited `CompositeLayer`/`IconLayer` props, `VectorLayer` suppo
 | `getLabel` | `Accessor<string>` | No | `(x) => x.label` | Label accessor (if used by consumers). |
 | `getWeight` | `Accessor<number>` | No | `(x) => x.weight || 1` | Weight accessor (for collision priority workflows). |
 | `getPosition` | `Accessor<[number, number, number?]>` | No | `(x) => x.position` | Position accessor override. |
-| `parameters` | `object` | No | `{ depthCompare: 'always', cullMode: 'front' }` | GPU render-state overrides. |
+| `parameters` | `object` | No | `{ depthCompare: 'always', cullMode: 'back' }` | GPU render-state overrides. Back-face culling keeps forward-facing barbs visible on the globe and on flat maps. |
 | `id` | `string` | No | deck.gl generated layer id | Standard layer id override. |
 
 Requirement rules:

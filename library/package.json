@@ -54,7 +54,7 @@
         "eslint-plugin-react-hooks": "^5.2.0",
         "eslint-plugin-react-refresh": "^0.4.19",
         "globals": "^16.0.0",
-        "vite": "8.0.15"
+        "vite": "8.4.0"
     },
     "//": "Still figuring out best way to manage peerDependency versions",
     "peerDependencies": {

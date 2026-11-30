@@ -29,6 +29,16 @@
         "typescript": "^6.0.3",
         "typescript-eslint": "^8.70.1"
     },
+    "overrides": {
+        "@loaders.gl/compression@4.5.5": {
+            "fflate": "0.7.5"
+        },
+        "@luma.gl/gltf@9.4.2": {
+            "@loaders.gl/core": "4.5.5",
+            "@loaders.gl/gltf": "4.5.5",
+            "@loaders.gl/textures": "4.5.5"
+        }
+    },
     "workspaces": [
         "library",
         "demo"

@@ -31,7 +31,7 @@ const defaultProps = {
     getLabel: (x) => x.label,
     getWeight: (x) => x.weight || 1,
     getPosition: (x) => x.position,
-    parameters: { depthCompare: 'always', cullMode: 'front' },
+    parameters: { depthCompare: 'always', cullMode: 'back' },
     // Sampling mode for vector rendering: 'quadkey' | 'unstructured' | 'spherical'
     triangulationMode: 'quadkey',
     // For gridded datasets, pass the shape as [rows, cols]

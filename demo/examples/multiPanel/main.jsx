@@ -401,7 +401,7 @@ function MapContainer() {
                     triangulationMode: 'quadkey',
                     displaynum: [2], // important for multi-panel!
                     angleOffset: state.isGlobeView ? 180 : 0,
-                    parameters: { depthTest: false, depthCompare: 'always', cullMode: 'front' },
+                    parameters: { depthTest: false, depthCompare: 'always' },
                     readout: [
                         {
                             data: wmag,
