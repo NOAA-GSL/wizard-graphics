@@ -45,6 +45,10 @@ _**Note:** Following commands are all from the root directory_
 npm run dev
 ```
 
+### Dependency security updates
+
+Run `npm audit` from the repository root. Avoid `npm audit fix --force`
+
 ## Layer Documentation
 
 - [ShadedLayer](docs/shaded-layer.md)
