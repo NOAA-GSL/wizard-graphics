@@ -422,10 +422,10 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
           ${
               this.props.fadeTrails
                   ? `
-          // Age-based fade: head (trailAge=0) is opaque, tail (trailAge=1) fades out
+          // Keep the layer and color alpha at the head, then fade toward the tail.
           float fadeVariation = 0.8 + particleVariation * 0.4;
           float trailFade = 1.0 - smoothstep(0.0, fadeVariation, trailAge);
-          fragColor.a = max(0.35, trailFade * trailFade);
+          fragColor.a *= max(0.35, trailFade * trailFade);
           `
                   : ''
           }
@@ -468,11 +468,9 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             instanceTargetPositions: { size: 3, type: 'float32', noAlloc: true },
             instanceColors: {
                 size: 4,
-                type: 'uint8',
-                // @ts-ignore
-                normalized: true,
+                type: 'unorm8',
                 noAlloc: true,
-                defaultValue: [...this.props.color.map((c) => c / 255)],
+                defaultValue: this.props.color,
             },
         });
 

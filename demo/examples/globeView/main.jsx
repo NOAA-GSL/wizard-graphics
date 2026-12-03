@@ -92,6 +92,7 @@ function MapContainer() {
         gpuContourTriangulationMode: 'auto',
         contourAlgorithm: 'marchingSquares',
         contourWidth: 2,
+        layerOpacity: 100,
         showStats: false, // Enable stats by default
         vectorMode: 'quadkey',
         temperatureOffset: 0,
@@ -606,6 +607,12 @@ function MapContainer() {
             }),
         );
 
+    const opacityScale = state.layerOpacity / 100;
+    const displayLayers =
+        opacityScale === 1
+            ? layers
+            : layers.map((layer) => layer.clone({ opacity: layer.props.opacity * opacityScale }));
+
     return (
         <>
             {checkboxConfig.map(({ key, label, parent }) =>
@@ -696,6 +703,24 @@ function MapContainer() {
                         />
                     </label>
                 ))}
+                <label
+                    htmlFor="layerOpacity"
+                    style={{ display: 'grid', gap: '0.25em', width: 'min(100%, 16em)' }}
+                >
+                    <span>
+                        Layer Opacity:<output htmlFor="layerOpacity">{state.layerOpacity}%</output>
+                    </span>
+                    <input
+                        id="layerOpacity"
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={state.layerOpacity}
+                        onChange={(event) =>
+                            dispatch({ key: 'layerOpacity', value: event.target.valueAsNumber })
+                        }
+                    />
+                </label>
                 <label
                     htmlFor="nanPercentage"
                     style={{ display: 'grid', gap: '0.25em', width: 'min(100%, 16em)' }}
@@ -874,7 +899,7 @@ function MapContainer() {
                         <DeckGLOverlay
                             key={`overlay-${projectionMode}`}
                             overlayRef={overlayRef}
-                            layers={layers}
+                            layers={displayLayers}
                             interleaved
                         />
                         <Readout
@@ -894,7 +919,7 @@ function MapContainer() {
                             zoom: 3,
                             maxPitch: 0,
                         }}
-                        layers={layers}
+                        layers={displayLayers}
                         controller
                         views={
                             state.isGlobeView
