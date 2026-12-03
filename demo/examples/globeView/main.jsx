@@ -15,6 +15,7 @@ import {
     ShadedLayer,
     VectorLayer,
     ParticleLayer,
+    gUtilities,
     configFields,
     GeoJsonLayer,
 } from '@noaa-gsl/wizard-graphics';
@@ -95,6 +96,8 @@ function MapContainer() {
         layerOpacity: 100,
         showStats: false, // Enable stats by default
         vectorMode: 'quadkey',
+        windColor: '#000000',
+        particleCount: 10000,
         temperatureOffset: 0,
         nanPercentage: 0,
         windDirectionOffset: 0,
@@ -398,6 +401,10 @@ function MapContainer() {
         return points;
     }, [lonlatGrid, data, dataUnits]);
 
+    const windColor = useMemo(
+        () => [...gUtilities.hexToRgb(state.windColor), 255],
+        [state.windColor],
+    );
     const layers = [];
     if (state.terrainCheckbox) layers.push(terrainLayer);
     if (state.shadedCheckbox)
@@ -512,6 +519,7 @@ function MapContainer() {
                 dataDir: wdir,
                 dataMag: wmag,
                 lonlatGrid,
+                getColor: windColor,
                 // Sampling mode: 'unstructured' | 'quadkey' | 'spherical'
                 triangulationMode: state.vectorMode,
                 // optional grid shape [rows, cols] for fast sampling
@@ -578,10 +586,10 @@ function MapContainer() {
                 id: `particleLayer-${projectionMode}-${currentDataset}-${currentController}`,
                 dataDir: wdir,
                 dataMag: wmag,
-                color: [0, 0, 0, 255],
+                color: windColor,
                 width: 1.5,
                 widthMinPixels: 1.5,
-                numParticles: 10000,
+                numParticles: state.particleCount,
                 lonlatGrid,
                 shape,
                 readout: [
@@ -758,6 +766,37 @@ function MapContainer() {
                         value={state.contourWidth}
                         onChange={(event) =>
                             dispatch({ key: 'contourWidth', value: Number(event.target.value) })
+                        }
+                    />
+                </label>
+                <label htmlFor="windColor" style={{ display: 'grid', gap: '0.25em' }}>
+                    Wind Color
+                    <input
+                        id="windColor"
+                        type="color"
+                        value={state.windColor}
+                        onChange={(event) =>
+                            dispatch({ key: 'windColor', value: event.target.value })
+                        }
+                    />
+                </label>
+                <label
+                    htmlFor="particleCount"
+                    style={{ display: 'grid', gap: '0.25em', width: 'min(100%, 16em)' }}
+                >
+                    <span>
+                        Particle Count:{' '}
+                        <output htmlFor="particleCount">{state.particleCount}</output>
+                    </span>
+                    <input
+                        id="particleCount"
+                        type="range"
+                        min={1000}
+                        max={20000}
+                        step={1000}
+                        value={state.particleCount}
+                        onChange={(event) =>
+                            dispatch({ key: 'particleCount', value: event.target.valueAsNumber })
                         }
                     />
                 </label>

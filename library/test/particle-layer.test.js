@@ -97,6 +97,40 @@ function makeLayer(props = {}) {
     return layer;
 }
 
+test('particle trails use the current particle count when drawing on the same model', () => {
+    const layer = makeLayer({ numParticles: 10000, maxAge: 50, trailLength: 22, animate: false });
+    const draws = [];
+    let trailUniforms;
+    Object.assign(layer.state, {
+        initialized: true,
+        sourcePositions: {},
+        targetPositions: {},
+        colors: {},
+        model: {
+            shaderInputs: {
+                setProps({ particleTrail }) {
+                    if (particleTrail) trailUniforms = particleTrail;
+                },
+            },
+            draw() {
+                draws.push(trailUniforms);
+            },
+        },
+    });
+
+    layer.draw({});
+    layer.props = { ...layer.props, numParticles: 1000 };
+    layer.draw({});
+    layer.props = { ...layer.props, numParticles: 20000, maxAge: 10 };
+    layer.draw({});
+
+    assert.deepEqual(draws, [
+        { numParticles: 10000, segmentsPerParticle: 21 },
+        { numParticles: 1000, segmentsPerParticle: 21 },
+        { numParticles: 20000, segmentsPerParticle: 9 },
+    ]);
+});
+
 test('resolved particle grids are cached by source and shape values', () => {
     const layer = makeLayer();
     const initial = layer._resolveGrid();
