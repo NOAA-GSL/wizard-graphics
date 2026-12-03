@@ -113,6 +113,20 @@ export const bitmapUniforms = {
     },
 } as const satisfies ShaderModule<UniformProps>;
 
+const particleTrailUniforms = {
+    name: 'particleTrail',
+    vs: `\
+uniform particleTrailUniforms {
+  float numParticles;
+  float segmentsPerParticle;
+} particleTrail;
+`,
+    uniformTypes: {
+        numParticles: 'f32',
+        segmentsPerParticle: 'f32',
+    },
+} as const satisfies ShaderModule<{ numParticles: number; segmentsPerParticle: number }>;
+
 const positionsCache = new Map<string, any>();
 const gridIds = new WeakMap<object, number>();
 let nextGridId = 0;
@@ -274,6 +288,7 @@ export function getViewportGlobeRadius(viewport: GlobeViewportLike): number {
 }
 
 const DEFAULT_COLOR: [number, number, number, number] = [255, 255, 255, 255];
+const POSITION_BYTES = 3 * Float32Array.BYTES_PER_ELEMENT;
 
 export type Bbox = [number, number, number, number];
 
@@ -328,14 +343,11 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
         model?: Model;
 
         initialized: boolean;
-        numInstances: number;
         numAgedInstances: number;
         numTrailSegments: number;
 
         sourcePositions: Buffer;
         targetPositions: Buffer;
-
-        colors: Buffer;
 
         transform: BufferTransform;
         texture: Texture;
@@ -346,12 +358,10 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
 
         stepRequested: boolean;
         bounds: number[];
-        trailLines: any[];
         isGlobalData: boolean;
 
         needsAttributeBind: boolean;
         uniformHolder: { bitmap?: any } | null;
-        zeroPositions?: Float32Array;
         ringBufferIndex: number; // Current write slot for ring buffer
         gridCache?: {
             source: ParticleLayerProps<D>['lonlatGrid'];
@@ -370,11 +380,10 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
 
     getShaders() {
         const oldShaders = super.getShaders();
-        const { numParticles, trailLength = 22, maxAge } = this.props;
-        const effectiveTrailLength = Math.min(trailLength, maxAge);
 
         return {
             ...oldShaders,
+            modules: [...oldShaders.modules, particleTrailUniforms],
             inject: {
                 'vs:#decl': `
           out float drop;
@@ -405,9 +414,9 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
           // For instanced rendering: gl_InstanceID gives us which trail segment
           // instances 0..numParticles-1 = age 0 segments (connecting age 0 to age 1)
           // instances numParticles..2*numParticles-1 = age 1 segments, etc.
-          float particleIndex = mod(float(gl_InstanceID), ${numParticles}.0);
-          float ageIndex = floor(float(gl_InstanceID) / ${numParticles}.0);
-          trailAge = ageIndex / ${Math.max(1, effectiveTrailLength - 1)}.0;
+          float particleIndex = mod(float(gl_InstanceID), particleTrail.numParticles);
+          float ageIndex = floor(float(gl_InstanceID) / particleTrail.numParticles);
+          trailAge = ageIndex / particleTrail.segmentsPerParticle;
 
           particleVariation = hash(particleIndex);
         `,
@@ -422,10 +431,10 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
           ${
               this.props.fadeTrails
                   ? `
-          // Age-based fade: head (trailAge=0) is opaque, tail (trailAge=1) fades out
+          // Keep the layer and color alpha at the head, then fade toward the tail.
           float fadeVariation = 0.8 + particleVariation * 0.4;
           float trailFade = 1.0 - smoothstep(0.0, fadeVariation, trailAge);
-          fragColor.a = max(0.35, trailFade * trailFade);
+          fragColor.a *= max(0.35, trailFade * trailFade);
           `
                   : ''
           }
@@ -468,11 +477,10 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             instanceTargetPositions: { size: 3, type: 'float32', noAlloc: true },
             instanceColors: {
                 size: 4,
-                type: 'uint8',
-                // @ts-ignore
-                normalized: true,
+                type: 'unorm8',
                 noAlloc: true,
-                defaultValue: [...this.props.color.map((c) => c / 255)],
+                accessor: 'color',
+                defaultValue: DEFAULT_COLOR,
             },
         });
 
@@ -669,30 +677,6 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
         const width = clamp(Math.round(base * Math.sqrt(aspect)), 64, 2048);
         const height = clamp(Math.round(base / Math.sqrt(aspect)), 64, 2048);
         return { width, height };
-    }
-
-    _createTrailLines() {
-        const { numParticles, maxAge = 50, trailLength = 22 } = this.props;
-        const effectiveTrailLength = Math.min(trailLength, maxAge);
-        const trailLines = [];
-
-        for (let particleId = 0; particleId < numParticles; particleId++) {
-            for (let age = 0; age < effectiveTrailLength - 1; age++) {
-                const sourceIndex = particleId + age * numParticles;
-                const targetIndex = particleId + (age + 1) * numParticles;
-
-                trailLines.push({
-                    sourcePosition: [0, 0, 0],
-                    targetPosition: [0, 0, 0],
-                    sourceIndex,
-                    targetIndex,
-                    age,
-                    particleId,
-                });
-            }
-        }
-
-        return trailLines;
     }
 
     _getWindTextureData(grid: ResolvedGrid): WindTextureData {
@@ -985,7 +969,6 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
 
         this.setState({
             bounds: calculatedBounds,
-            trailLines: this._createTrailLines(),
             isGlobalData: globalData,
         });
 
@@ -996,22 +979,11 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
         super.updateState(params);
         const { props, oldProps } = params;
 
-        // Check if color changed (only after initialization to avoid spurious rebuilds)
-        const colorChanged =
-            this.state.initialized &&
-            oldProps.color &&
-            (props.color[0] !== oldProps.color[0] ||
-                props.color[1] !== oldProps.color[1] ||
-                props.color[2] !== oldProps.color[2] ||
-                props.color[3] !== oldProps.color[3]);
-
-        // Structure changes require full buffer recreation
+        const countChanged = props.numParticles !== oldProps.numParticles;
         const structureChanged =
-            props.numParticles !== oldProps.numParticles ||
             props.maxAge !== oldProps.maxAge ||
             props.width !== oldProps.width ||
-            props.trailLength !== oldProps.trailLength ||
-            colorChanged;
+            props.trailLength !== oldProps.trailLength;
 
         // Data changes only need texture update - preserve particle positions!
         const dataChanged =
@@ -1022,10 +994,11 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             props.shape?.[0] !== oldProps.shape?.[0] ||
             props.shape?.[1] !== oldProps.shape?.[1];
 
-        if (structureChanged) {
+        if (structureChanged || (countChanged && !this.state.initialized)) {
             this._setupState();
-        } else if (dataChanged && this.state.initialized) {
-            this._updateWindTexture();
+        } else if (this.state.initialized) {
+            if (countChanged) this._resizePositionBuffers(oldProps.numParticles);
+            if (dataChanged) this._updateWindTexture();
         }
     }
 
@@ -1087,12 +1060,8 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
     private _lastStepFrame = -1;
 
     draw({ uniforms }: { uniforms: any }) {
-        if (!this.state.initialized) return;
-
-        const { model, sourcePositions, targetPositions, colors, needsAttributeBind } = this.state;
-
-        // Verify buffers exist before drawing (prevents errors during layer transitions)
-        if (!sourcePositions || !targetPositions || !colors) return;
+        const { model } = this.state;
+        if (!model || !this.state.initialized) return;
 
         // Only step once per frame (prevents multiple updates in multi-panel setups)
         const currentFrame = Math.floor(performance.now());
@@ -1101,7 +1070,10 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             this.step();
         }
 
-        if (model && needsAttributeBind) {
+        const { sourcePositions, targetPositions, needsAttributeBind } = this.state;
+        if (!sourcePositions || !targetPositions) return;
+
+        if (needsAttributeBind) {
             if (this._widths[0] !== this.props.width) {
                 this._widths[0] = this.props.width;
             }
@@ -1113,7 +1085,6 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             model.setAttributes?.({
                 instanceSourcePositions: sourcePositions,
                 instanceTargetPositions: targetPositions,
-                instanceColors: colors,
             });
             model.setConstantAttributes?.({
                 instanceSourcePositions64Low: this._sourcePositions64Low,
@@ -1125,7 +1096,73 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             this.state.needsAttributeBind = false;
         }
 
+        const { numParticles, trailLength = 22, maxAge } = this.props;
+        model.shaderInputs.setProps({
+            particleTrail: {
+                numParticles,
+                segmentsPerParticle: Math.max(1, Math.min(trailLength, maxAge) - 1),
+            },
+        });
         super.draw({ uniforms });
+    }
+
+    private _createPositionBuffers() {
+        const { numParticles, maxAge, trailLength = 22 } = this.props;
+        const { device } = this.context;
+        const byteLength = numParticles * maxAge * POSITION_BYTES;
+        return {
+            // WebGL initializes new storage to zero (the dropped-particle sentinel).
+            sourcePositions: device.createBuffer({ byteLength }),
+            targetPositions: device.createBuffer({ byteLength }),
+            numAgedInstances: numParticles * (maxAge - 1),
+            numTrailSegments: numParticles * (Math.min(trailLength, maxAge) - 1),
+            needsAttributeBind: true,
+        };
+    }
+
+    private _resizePositionBuffers(oldCount: number) {
+        const { numParticles, maxAge } = this.props;
+        const { sourcePositions, targetPositions, transform } = this.state;
+        const { device } = this.context;
+        const next = this._createPositionBuffers();
+        const rowBytes = numParticles * POSITION_BYTES;
+        const keptBytes = Math.min(oldCount, numParticles) * POSITION_BYTES;
+        const encoder = device.createCommandEncoder();
+
+        try {
+            // Each age row has a new stride. Keep its surviving particle IDs in place.
+            for (let age = 0; age < maxAge; age++) {
+                encoder.copyBufferToBuffer({
+                    sourceBuffer: sourcePositions,
+                    sourceOffset: age * oldCount * POSITION_BYTES,
+                    destinationBuffer: next.sourcePositions,
+                    destinationOffset: age * rowBytes,
+                    size: keptBytes,
+                });
+            }
+            if (next.numTrailSegments > 0) {
+                encoder.copyBufferToBuffer({
+                    sourceBuffer: next.sourcePositions,
+                    sourceOffset: rowBytes,
+                    destinationBuffer: next.targetPositions,
+                    destinationOffset: 0,
+                    size: next.numTrailSegments * POSITION_BYTES,
+                });
+            }
+            device.submit(encoder.finish());
+        } catch (error) {
+            encoder.destroy();
+            next.sourcePositions.destroy();
+            next.targetPositions.destroy();
+            throw error;
+        }
+
+        transform.model.setAttributes({ sourcePosition: next.sourcePositions });
+        transform.transformFeedback.setBuffers({ targetPosition: next.targetPositions });
+        transform.model.setVertexCount(numParticles);
+        this.setState(next);
+        sourcePositions.destroy();
+        targetPositions.destroy();
     }
 
     _setupTransformFeedback() {
@@ -1133,30 +1170,15 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             this._deleteTransformFeedback();
         }
 
-        const { numParticles, color, maxAge, trailLength = 22 } = this.props;
+        const { numParticles } = this.props;
 
         const texture = this.props.image || this._createWindTexture();
         if (!texture || typeof texture === 'string') {
             return;
         }
 
-        const numInstances = numParticles * maxAge;
-        const numAgedInstances = numParticles * (maxAge - 1);
-        const effectiveTrailLength = Math.min(trailLength, maxAge);
-        const numTrailSegments = numParticles * (effectiveTrailLength - 1);
-
-        const sourcePositions = this.context.device.createBuffer(
-            new Float32Array(numInstances * 3),
-        );
-        const targetPositions = this.context.device.createBuffer(
-            new Float32Array(numInstances * 3),
-        );
-
-        // Create offset buffer for target positions - starts at age 1 (one row offset)
-        // This allows trail segments to connect age N to age N+1 from the same buffer
-        const targetPositionsOffset = this.context.device.createBuffer({
-            byteLength: (numInstances - numParticles) * 3 * 4,
-        });
+        const positionBuffers = this._createPositionBuffers();
+        const { sourcePositions, targetPositions } = positionBuffers;
 
         // Create noise texture using shared data (computed once, reused by all layers)
         const noiseSize = 256;
@@ -1173,21 +1195,6 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             },
         });
 
-        // Create color buffer with uniform alpha - the shader handles age-based fading
-        const colorsArr = new Uint8Array(numInstances * 4);
-        const r = color[0] as number;
-        const g = color[1] as number;
-        const b = color[2] as number;
-        const baseAlpha = (color[3] ?? 255) as number;
-        for (let i = 0; i < numInstances; i++) {
-            const o = i * 4;
-            colorsArr[o] = r;
-            colorsArr[o + 1] = g;
-            colorsArr[o + 2] = b;
-            colorsArr[o + 3] = baseAlpha; // Uniform alpha, shader applies age fade
-        }
-        const colorBuffer = this.context.device.createBuffer({ data: colorsArr });
-
         const transform = new BufferTransform(this.context.device, {
             attributes: { sourcePosition: sourcePositions },
             bufferLayout: [{ name: 'sourcePosition', format: 'float32x3' }],
@@ -1198,24 +1205,15 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             vertexCount: numParticles,
         });
 
-        const zeroPositions = new Float32Array(numInstances * 3);
-
         this.setState({
+            ...positionBuffers,
             initialized: true,
-            numInstances,
-            numAgedInstances,
-            numTrailSegments,
-            sourcePositions,
-            targetPositions,
-            colors: colorBuffer,
             transform,
             texture,
             noiseTexture,
             previousViewportZoom: 0,
             previousTime: 0,
-            needsAttributeBind: true,
             uniformHolder: { bitmap: {} },
-            zeroPositions,
             ringBufferIndex: 0,
         });
 
@@ -1225,7 +1223,6 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             model.setAttributes?.({
                 instanceSourcePositions: sourcePositions,
                 instanceTargetPositions: targetPositions,
-                instanceColors: colorBuffer,
             });
             model.setConstantAttributes?.({
                 instanceSourcePositions64Low: this._sourcePositions64Low,
@@ -1327,8 +1324,8 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
                 sourceBuffer: sourcePositions,
                 sourceOffset: 0,
                 destinationBuffer: targetPositions,
-                destinationOffset: numParticles * 4 * 3,
-                size: numAgedInstances * 4 * 3,
+                destinationOffset: numParticles * POSITION_BYTES,
+                size: numAgedInstances * POSITION_BYTES,
             });
             const commandBuffer = encoder.finish();
             this.context.device.submit(commandBuffer);
@@ -1347,10 +1344,10 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
             const encoder2 = this.context.device.createCommandEncoder();
             encoder2.copyBufferToBuffer({
                 sourceBuffer: this.state.sourcePositions,
-                sourceOffset: numParticles * 3 * 4, // Start at age 1
+                sourceOffset: numParticles * POSITION_BYTES, // Start at age 1
                 destinationBuffer: this.state.targetPositions,
                 destinationOffset: 0,
-                size: numTrailSegments * 3 * 4, // Copy enough for trail segments
+                size: numTrailSegments * POSITION_BYTES, // Copy enough for trail segments
             });
             const commandBuffer2 = encoder2.finish();
             this.context.device.submit(commandBuffer2);
@@ -1369,12 +1366,11 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
 
     _resetTransformFeedback() {
         if (!this.state.initialized) return;
-        const { sourcePositions, targetPositions, zeroPositions } = this.state;
-        if (zeroPositions) {
-            sourcePositions.write(zeroPositions);
-            targetPositions.write(zeroPositions);
-            this.state.needsAttributeBind = true;
-        }
+        const { sourcePositions, targetPositions } = this.state;
+        const zeros = new Float32Array(sourcePositions.byteLength / Float32Array.BYTES_PER_ELEMENT);
+        sourcePositions.write(zeros);
+        targetPositions.write(zeros);
+        this.state.needsAttributeBind = true;
     }
 
     _deleteTransformFeedback() {
@@ -1383,10 +1379,9 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
         // Clear initialized first to prevent draw() from using deleted resources
         this.setState({ initialized: false });
 
-        const { sourcePositions, targetPositions, colors, transform, noiseTexture } = this.state;
+        const { sourcePositions, targetPositions, transform, noiseTexture } = this.state;
         sourcePositions?.destroy();
         targetPositions?.destroy();
-        colors?.destroy();
         transform?.destroy();
         noiseTexture?.destroy();
 
@@ -1396,7 +1391,6 @@ export default class ParticleLayer<D = any, ExtraPropsT = ParticleLayerProps<D>>
         this.setState({
             sourcePositions: null,
             targetPositions: null,
-            colors: null,
             transform: null,
             noiseTexture: null,
             generatedWindTexture: undefined,
